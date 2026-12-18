@@ -8,11 +8,13 @@ st.title("Tokenizer")
 
 arquivo = Path("vocab.json")
 
-if not arquivo.is_file():
-    word_counts = ProcessarDados()
-    GerarJson(word_counts)
+if arquivo.exists():
+    with open(arquivo, "r", encoding="utf-8") as f:
+        vocab = json.load(f)
 
-with open(arquivo, "r", encoding="utf-8") as f:
+else:
+    st.error("Arquivo vocab.json não encontrado.")
+    st.stop()oding="utf-8") as f:
     vocab = json.load(f)
 
 # o JS só precisa de {token: id}
