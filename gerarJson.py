@@ -1,97 +1,87 @@
-import re
 import json
-import unicodedata
-from collections import Counter
+import re
+from pathlib import Path
+
 from datasets import load_dataset
-import streamlit as st
 
 
-def CarregarDataSet():
-    token = st.secrets.get("HF_TOKEN")
-
-    return load_dataset(
-        "celsowm/srp-gpt2-ptbr-corpus",
-        split="train",
-        streaming=True,
-        token=token,
-    )
-
-
-def ObterTotalExemplos(dataset):
-    """Tenta descobrir quantos textos o dataset tem. Retorna None se não souber."""
-    try:
-        splits = dataset.info.splits
-        if splits and "train" in splits:
-            return splits["train"].num_examples
-    except Exception:
-        pass
-    return None
+def tokenizar(texto: str):
+    """
+    Tokenização simples: separa palavras e pontuação.
+    Troque por sua lógica (nltk, regex custom, etc.) se necessário.
+    """
+    if not texto:
+        return []
+    # palavras (letras/números) OU pontuação isolada
+    return re.findall(r"\w+|[^\w\s]", texto.lower())
 
 
-def ProcessarDados():
-    BATCH_SIZE = 1000
+def ProcessarDados(progress_callback=None):
+    """
+    Baixa o dataset do Hugging Face e conta a frequência de tokens.
 
-    # A barra e o aviso aparecem ANTES de conectar ao Hugging Face
-    aviso = st.info(
-        "⏳ Primeira execução: estamos baixando e processando o dataset. "
-        "Isso pode levar alguns minutos. Aguarde, a página carrega sozinha ao final."
-    )
-    barra = st.progress(0, text="Conectando ao Hugging Face...")
+    progress_callback: função opcional (pct: float 0..1, msg: str)
+    """
+    def report(pct, msg):
+        if progress_callback:
+            progress_callback(pct, msg)
 
-    dataset = CarregarDataSet()
-    total = ObterTotalExemplos(dataset)
+    # ---- 1) Download do dataset ----
+    report(0.05, "⬇️ Baixando dataset do Hugging Face (primeira vez pode demorar)...")
+    dataset = load_dataset("seu/dataset", split="train")  # <-- AJUSTE AQUI
 
-    word_counts = Counter()
-    processados = 0
+    total = len(dataset)
+    report(0.30, f"✅ Dataset carregado ({total} exemplos). Processando...")
 
-    for i, batch in enumerate(dataset.iter(batch_size=BATCH_SIZE)):
-        textos = batch["text"]
+    # ---- 2) Contagem de tokens ----
+    word_counts = {}
+    atualizar_a_cada = max(1, total // 100)  # atualiza ~100 vezes
 
-        for texto in textos:
-            if not texto:
-                continue
+    for i, exemplo in enumerate(dataset):
+        texto = exemplo.get("text", "")
+        for token in tokenizar(texto):
+            word_counts[token] = word_counts.get(token, 0) + 1
 
-            texto = unicodedata.normalize("NFC", texto.lower())
-            tokens = re.findall(r"\w+|[^\w\s]", texto)
+        # atualiza progresso a cada N exemplos
+        if i % atualizar_a_cada == 0:
+            # 0.30 -> 0.95 conforme avança
+            pct = 0.30 + 0.65 * (i / max(1, total))
+            report(pct, f"🔤 Processando... {i}/{total} exemplos")
 
-            word_counts.update(tokens)
-
-            # caracteres individuais para fallback
-            for token in tokens:
-                if token.isalnum() or "_" in token:
-                    word_counts.update(token)
-
-        processados += len(textos)
-
-        if total:
-            # total conhecido: porcentagem real
-            pct = min(99, int(processados / total * 100))
-            barra.progress(
-                pct,
-                text=f"Processando dataset... {processados:,} de {total:,} textos ({pct}%)",
-            )
-        else:
-            # total desconhecido (streaming): a barra avança de forma
-            # assintótica e o texto mostra quantos textos já foram lidos
-            pct = min(95, int(95 * processados / (processados + 50_000)))
-            barra.progress(
-                pct,
-                text=f"Processando dataset... {processados:,} textos lidos",
-            )
-
-    barra.progress(100, text="Dataset processado! Gerando vocabulário...")
-    return word_counts, barra, aviso
+    report(0.95, f"✅ Processamento concluído. {len(word_counts)} tokens únicos.")
+    return word_counts
 
 
-def GerarJson(word_counts):
-    vocabulary = {}
+def GerarJson(word_counts, caminho="vocab.json", progress_callback=None):
+    """
+    Gera vocab.json com ordenação por frequência (mais frequente = id menor).
 
-    for token_id, (palavra, frequencia) in enumerate(
-        word_counts.most_common(), start=1
-    ):
-        vocabulary[palavra] = {"id": token_id, "frequency": frequencia}
+    progress_callback: função opcional (pct: float 0..1, msg: str)
+    """
+    def report(pct, msg):
+        if progress_callback:
+            progress_callback(pct, msg)
 
-    with open("vocab.json", "w", encoding="utf-8") as arquivo:
-        json.dump(vocabulary, arquivo, ensure_ascii=False, indent=2)
+    report(0.0, "📊 Ordenando tokens por frequência...")
 
-    print("Vocabulário salvo!")
+    # ordena por frequência desc, desempata por token asc
+    itens = sorted(word_counts.items(), key=lambda kv: (-kv[1], kv[0]))
+
+    report(0.3, "📝 Montando vocabulário...")
+
+    vocab = {}
+    total = len(itens)
+    atualizar_a_cada = max(1, total // 50)
+
+    for i, (token, freq) in enumerate(itens):
+        vocab[token] = {"id": i, "freq": freq}
+        if i % atualizar_a_cada == 0:
+            pct = 0.3 + 0.5 * (i / max(1, total))
+            report(pct, f"📝 Montando vocabulário... {i}/{total}")
+
+    report(0.85, f"💾 Gravando {caminho}...")
+    with open(caminho, "w", encoding="utf-8") as f:
+        json.dump(vocab, f, ensure_ascii=False, indent=2)
+
+    report(1.0, "✅ vocab.json gerado com sucesso!")
+    return vocab
