@@ -7,8 +7,14 @@ import streamlit as st
 
 
 def CarregarDataSet():
+
+    token = st.secrets["HF_TOKEN"]
+
     dataset = load_dataset(
-        "celsowm/srp-gpt2-ptbr-corpus", split="train", streaming=True
+        "celsowm/srp-gpt2-ptbr-corpus",
+        split="train",
+        streaming=True,
+        token=token
     )
 
     return dataset
