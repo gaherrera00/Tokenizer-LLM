@@ -12,11 +12,11 @@ if not arquivo.exists():
     st.error("Arquivo vocab.json não encontrado.")
     st.stop()
 
-with st.spinner("Carregando dataset..."):
+with st.spinner("Carregando vocabulario.."):
     with open(arquivo, "r", encoding="utf-8") as f:
         vocab = json.load(f)
 
-st.success("Dataset carregado!")
+st.success("Vocabulario carregado!")
 
 # o JS só precisa de {token: id}
 ids = {token: info["id"] for token, info in vocab.items()}
