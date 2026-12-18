@@ -1,87 +1,83 @@
-import json
+
 import re
-from pathlib import Path
-
+import json
+import unicodedata
+from collections import Counter
 from datasets import load_dataset
+import streamlit as st
 
 
-def tokenizar(texto: str):
-    """
-    Tokenização simples: separa palavras e pontuação.
-    Troque por sua lógica (nltk, regex custom, etc.) se necessário.
-    """
-    if not texto:
-        return []
-    # palavras (letras/números) OU pontuação isolada
-    return re.findall(r"\w+|[^\w\s]", texto.lower())
+def CarregarDataSet():
+    token = st.secrets.get("HF_TOKEN")
+
+    dataset = load_dataset(
+        "celsowm/srp-gpt2-ptbr-corpus",
+        split="train",
+        streaming=True,
+        token=token
+    )
+
+    return dataset
 
 
-def ProcessarDados(progress_callback=None):
-    """
-    Baixa o dataset do Hugging Face e conta a frequência de tokens.
+def ProcessarDados():
 
-    progress_callback: função opcional (pct: float 0..1, msg: str)
-    """
-    def report(pct, msg):
-        if progress_callback:
-            progress_callback(pct, msg)
+    dataset = CarregarDataSet()
 
-    # ---- 1) Download do dataset ----
-    report(0.05, "⬇️ Baixando dataset do Hugging Face (primeira vez pode demorar)...")
-    dataset = load_dataset("seu/dataset", split="train")  # <-- AJUSTE AQUI
+    word_counts = Counter()
+    BATCH_SIZE = 1000
 
-    total = len(dataset)
-    report(0.30, f"✅ Dataset carregado ({total} exemplos). Processando...")
+    progress_bar = st.progress(0, text="Conectando ao Hugging Face...")
 
-    # ---- 2) Contagem de tokens ----
-    word_counts = {}
-    atualizar_a_cada = max(1, total // 100)  # atualiza ~100 vezes
+    status = st.empty()
 
-    for i, exemplo in enumerate(dataset):
-        texto = exemplo.get("text", "")
-        for token in tokenizar(texto):
-            word_counts[token] = word_counts.get(token, 0) + 1
+    for i, batch in enumerate(dataset.iter(batch_size=BATCH_SIZE)):
 
-        # atualiza progresso a cada N exemplos
-        if i % atualizar_a_cada == 0:
-            # 0.30 -> 0.95 conforme avança
-            pct = 0.30 + 0.65 * (i / max(1, total))
-            report(pct, f"🔤 Processando... {i}/{total} exemplos")
+        textos = batch["text"]
 
-    report(0.95, f"✅ Processamento concluído. {len(word_counts)} tokens únicos.")
+        for texto in textos:
+
+            if not texto:
+                continue
+
+            texto = unicodedata.normalize("NFC", texto.lower())
+
+            tokens = re.findall(r"\w+|[^\w\s]", texto)
+
+            word_counts.update(tokens)
+
+            for token in tokens:
+                if token.isalnum() or "_" in token:
+                    word_counts.update(token)
+
+        # Progresso visual indeterminado: não sabemos o total
+        # de lotes porque estamos usando streaming.
+        progress_bar.progress(
+            min(99, i % 100 + 1),
+            text=f"Importando e processando dataset... Lote {i + 1}"
+        )
+
+    progress_bar.progress(100, text="Dataset processado!")
+
+    status.empty()
+
     return word_counts
 
 
-def GerarJson(word_counts, caminho="vocab.json", progress_callback=None):
-    """
-    Gera vocab.json com ordenação por frequência (mais frequente = id menor).
+def GerarJson(word_counts):
 
-    progress_callback: função opcional (pct: float 0..1, msg: str)
-    """
-    def report(pct, msg):
-        if progress_callback:
-            progress_callback(pct, msg)
+    vocabulary = {}
 
-    report(0.0, "📊 Ordenando tokens por frequência...")
+    for token_id, (palavra, frequencia) in enumerate(
+        word_counts.most_common(), start=1
+    ):
 
-    # ordena por frequência desc, desempata por token asc
-    itens = sorted(word_counts.items(), key=lambda kv: (-kv[1], kv[0]))
+        vocabulary[palavra] = {
+            "id": token_id,
+            "frequency": frequencia
+        }
 
-    report(0.3, "📝 Montando vocabulário...")
+    with open("vocab.json", "w", encoding="utf-8") as arquivo:
+        json.dump(vocabulary, arquivo, ensure_ascii=False, indent=2)
 
-    vocab = {}
-    total = len(itens)
-    atualizar_a_cada = max(1, total // 50)
-
-    for i, (token, freq) in enumerate(itens):
-        vocab[token] = {"id": i, "freq": freq}
-        if i % atualizar_a_cada == 0:
-            pct = 0.3 + 0.5 * (i / max(1, total))
-            report(pct, f"📝 Montando vocabulário... {i}/{total}")
-
-    report(0.85, f"💾 Gravando {caminho}...")
-    with open(caminho, "w", encoding="utf-8") as f:
-        json.dump(vocab, f, ensure_ascii=False, indent=2)
-
-    report(1.0, "✅ vocab.json gerado com sucesso!")
-    return vocab
+    print("Vocabulário salvo!")
