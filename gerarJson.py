@@ -1,81 +1,109 @@
-
 import re
 import json
 import unicodedata
 from collections import Counter
-from datasets import load_dataset
 import streamlit as st
+# NÃO importe `datasets` aqui no topo: o import é pesado e deixaria a tela vazia.
 
 
 def CarregarDataSet():
+    from datasets import load_dataset  # import tardio
+
     token = st.secrets.get("HF_TOKEN")
 
-    dataset = load_dataset(
+    return load_dataset(
         "celsowm/srp-gpt2-ptbr-corpus",
         split="train",
         streaming=True,
-        token=token
+        token=token,
     )
 
-    return dataset
+
+def ObterTotalExemplos(dataset):
+    """Tenta descobrir quantos textos o dataset tem. Retorna None se não souber."""
+    try:
+        splits = dataset.info.splits
+        if splits and "train" in splits:
+            total = splits["train"].num_examples
+            if total:
+                return total
+    except Exception:
+        pass
+    return None
 
 
 def ProcessarDados():
-
-    dataset = CarregarDataSet()
-
-    word_counts = Counter()
     BATCH_SIZE = 1000
 
-    progress_bar = st.progress(0, text="Conectando ao Hugging Face...")
+    # Aviso e barra aparecem ANTES de conectar ao Hugging Face
+    aviso = st.info(
+        "⏳ Primeira execução: baixando e processando o dataset. "
+        "Pode levar alguns minutos. Aguarde, a página carrega sozinha ao final."
+    )
+    barra = st.progress(0, text="Conectando ao Hugging Face...")
 
-    status = st.empty()
+    word_counts = Counter()
 
-    for i, batch in enumerate(dataset.iter(batch_size=BATCH_SIZE)):
+    with st.spinner("Carregando biblioteca e conectando ao Hugging Face..."):
+        dataset = CarregarDataSet()
+        total = ObterTotalExemplos(dataset)
+        lotes = iter(dataset.iter(batch_size=BATCH_SIZE))
+        try:
+            primeiro = next(lotes)  # o download do 1º lote acontece aqui
+        except StopIteration:
+            return word_counts, barra, aviso
 
+    def todos_os_lotes():
+        yield primeiro
+        yield from lotes
+
+    processados = 0
+
+    for batch in todos_os_lotes():
         textos = batch["text"]
 
         for texto in textos:
-
             if not texto:
                 continue
 
             texto = unicodedata.normalize("NFC", texto.lower())
-
             tokens = re.findall(r"\w+|[^\w\s]", texto)
 
             word_counts.update(tokens)
 
+            # caracteres individuais para fallback
             for token in tokens:
                 if token.isalnum() or "_" in token:
                     word_counts.update(token)
 
-        # Progresso visual indeterminado: não sabemos o total
-        # de lotes porque estamos usando streaming.
-        progress_bar.progress(
-            min(99, i % 100 + 1),
-            text=f"Importando e processando dataset... Lote {i + 1}"
-        )
+        processados += len(textos)
 
-    progress_bar.progress(100, text="Dataset processado!")
+        if total:
+            # total conhecido: porcentagem real
+            pct = min(99, int(processados / total * 100))
+            barra.progress(
+                pct,
+                text=f"Processando... {processados:,} de {total:,} textos ({pct}%)",
+            )
+        else:
+            # total desconhecido (streaming): barra assintótica + contador de textos
+            pct = min(95, int(95 * processados / (processados + 50_000)))
+            barra.progress(
+                pct,
+                text=f"Processando... {processados:,} textos lidos",
+            )
 
-    status.empty()
-
-    return word_counts
+    barra.progress(100, text="Dataset processado! Gerando vocabulário...")
+    return word_counts, barra, aviso
 
 
 def GerarJson(word_counts):
-
     vocabulary = {}
 
     for token_id, (palavra, frequencia) in enumerate(
         word_counts.most_common(), start=1
     ):
-
-        vocabulary[palavra] = {
-            "id": token_id,
-            "frequency": frequencia
-        }
+        vocabulary[palavra] = {"id": token_id, "frequency": frequencia}
 
     with open("vocab.json", "w", encoding="utf-8") as arquivo:
         json.dump(vocabulary, arquivo, ensure_ascii=False, indent=2)
